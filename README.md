@@ -12,6 +12,8 @@
 
 以后从 **Codex Third Party.app** 打开隔离实例，从原来的 **ChatGPT.app** 打开官方账号。安装新版本的启动器前先退出启动器和隔离实例。
 
+每次启动时，启动器会检查本机官方 ChatGPT.app 的构建版本。发现 OpenAI 签名有效的新版时，会在隔离实例退出后同步程序副本，并保留网关配置、会话和钥匙串记录。同步失败时继续使用现有的已验证副本。
+
 ## 使用
 
 1. 在 Finder 打开 `~/Applications/Codex Third Party.app`。
@@ -94,7 +96,7 @@ swift run GatewayChecks
 
 本地打包默认输出未签名的测试安装包到 `dist/`。省略架构参数时构建 `arm64`。仅需要应用包时执行 `./scripts/build.sh`。也可以用 `./scripts/install.sh [官方 ChatGPT.app 路径]` 从源码安装。
 
-验证本机官方 App 的签名、首次复制和重复运行时，可以执行 `CODEX_TEST_OFFICIAL_APP=/Applications/ChatGPT.app swift run GatewayChecks`。测试使用临时目录。
+验证本机官方 App 的签名、首次复制和重复运行时，可以执行 `CODEX_TEST_OFFICIAL_APP=/Applications/ChatGPT.app swift run GatewayChecks`。同时将 `CODEX_TEST_OLDER_OFFICIAL_APP` 指向旧版签名副本，可验证升级和跳过降级。测试使用临时目录。
 
 ## 发布
 

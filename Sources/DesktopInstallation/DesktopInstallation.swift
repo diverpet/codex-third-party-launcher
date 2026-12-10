@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import Security
@@ -50,6 +51,19 @@ public struct DesktopInstallation: Sendable {
         return bundle
     }
 
+    public var runningApplication: NSRunningApplication? {
+        let path = bundle.resolvingSymlinksInPath().path
+        return NSRunningApplication.runningApplications(withBundleIdentifier: Self.officialBundleID).first {
+            !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath().path == path
+        }
+    }
+
+    public func hasNewerBuild(at source: URL) -> Bool {
+        guard let available = Self.buildVersion(at: source),
+              let installed = Self.buildVersion(at: bundle) else { return false }
+        return available.compare(installed, options: .numeric) == .orderedDescending
+    }
+
     public func install(from source: URL) throws -> URL {
         let manager = FileManager.default
         let parent = bundle.deletingLastPathComponent()
@@ -66,8 +80,9 @@ public struct DesktopInstallation: Sendable {
         if manager.fileExists(atPath: staging.path) || isSymlink(staging) {
             try manager.removeItem(at: staging)
         }
-        if let installed = try installedApplication() { return installed }
         let source = source.resolvingSymlinksInPath()
+        let isUpdating = try installedApplication() != nil
+        if isUpdating && (runningApplication != nil || !hasNewerBuild(at: source)) { return bundle }
         guard Self.isOfficialApplication(source) else { throw DesktopInstallationError.invalidSource }
 
         try manager.createDirectory(at: staging, withIntermediateDirectories: false,
@@ -76,8 +91,25 @@ public struct DesktopInstallation: Sendable {
         let staged = staging.appendingPathComponent(bundle.lastPathComponent)
         try manager.copyItem(at: source, to: staged)
         guard Self.isOfficialApplication(staged) else { throw DesktopInstallationError.invalidSource }
-        try manager.moveItem(at: staged, to: bundle)
+        if isUpdating {
+            guard hasNewerBuild(at: staged), runningApplication == nil else { return bundle }
+            // Swap both signed bundles in one filesystem operation, so a failed update keeps the installed app.
+            guard renameatx_np(AT_FDCWD, staged.path, AT_FDCWD, bundle.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } else {
+            try manager.moveItem(at: staged, to: bundle)
+        }
         return bundle
+    }
+
+    private static func buildVersion(at bundle: URL) -> String? {
+        // Read the plist directly since Foundation can cache bundle metadata across a replacement.
+        let plist = bundle.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plist),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let version = info["CFBundleVersion"] as? String, !version.isEmpty else { return nil }
+        return version
     }
 
     private func rejectSymlinks(_ parent: URL, _ destination: URL) throws {

@@ -22,8 +22,13 @@ struct GatewayCoreTests {
         try tests.testTurnCompletionNotifyConfiguration()
         try tests.testTurnCompletionEvent()
         try tests.testDesktopInstallerRejectsUnverifiedAppsAndManagedSymlinks()
-        if let officialApp = ProcessInfo.processInfo.environment["CODEX_TEST_OFFICIAL_APP"] {
-            try tests.testOfficialAppCopyInTemporaryDirectory(URL(fileURLWithPath: officialApp))
+        try tests.testDesktopInstallerComparesBuildNumbersNumerically()
+        let environment = ProcessInfo.processInfo.environment
+        if let officialApp = environment["CODEX_TEST_OFFICIAL_APP"] {
+            try tests.testOfficialAppCopyInTemporaryDirectory(
+                URL(fileURLWithPath: officialApp),
+                older: environment["CODEX_TEST_OLDER_OFFICIAL_APP"].map { URL(fileURLWithPath: $0) }
+            )
         }
         print("All launcher checks passed.")
     }
@@ -362,18 +367,47 @@ struct GatewayCoreTests {
         assertTrue(files.fileExists(atPath: source.path))
     }
 
-    func testOfficialAppCopyInTemporaryDirectory(_ source: URL) throws {
+    func testDesktopInstallerComparesBuildNumbersNumerically() throws {
+        let files = FileManager.default
+        let temporary = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? files.removeItem(at: temporary) }
+
+        let current = temporary.appendingPathComponent("Current.app")
+        let official = temporary.appendingPathComponent("Official.app")
+        for (app, version) in [(current, "99"), (official, "100")] {
+            let contents = app.appendingPathComponent("Contents")
+            try files.createDirectory(at: contents, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleVersion": version], format: .xml, options: 0)
+                .write(to: contents.appendingPathComponent("Info.plist"))
+        }
+
+        let installer = DesktopInstallation(bundle: current)
+        assertTrue(installer.hasNewerBuild(at: official))
+        assertTrue(!installer.hasNewerBuild(at: current))
+        assertTrue(!installer.hasNewerBuild(at: temporary.appendingPathComponent("Missing.app")))
+        assertTrue(!DesktopInstallation(bundle: official).hasNewerBuild(at: current))
+    }
+
+    func testOfficialAppCopyInTemporaryDirectory(_ source: URL, older: URL?) throws {
         let files = FileManager.default
         let temporary = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let staging = temporary.appendingPathComponent(".installing", isDirectory: true)
         try files.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: temporary) }
         let installer = DesktopInstallation(bundle: temporary.appendingPathComponent("ChatGPT.app"))
-        let installed = try installer.install(from: source)
+        let installed = try installer.install(from: older ?? source)
         assertTrue(DesktopInstallation.isOfficialApplication(source))
         assertTrue(DesktopInstallation.isOfficialApplication(installed))
         assertEqual(try installer.installedApplication(), installed)
+        if let older {
+            assertTrue(installer.hasNewerBuild(at: source))
+            assertEqual(try installer.install(from: source), installed)
+            assertTrue(DesktopInstallation.isOfficialApplication(installed))
+            assertEqual(try installer.install(from: older), installed)
+        }
         assertEqual(try installer.install(from: source), installed)
+        assertEqual(try Data(contentsOf: installed.appendingPathComponent("Contents/Info.plist")),
+                    try Data(contentsOf: source.appendingPathComponent("Contents/Info.plist")))
         assertTrue(!files.fileExists(atPath: staging.path))
     }
 }

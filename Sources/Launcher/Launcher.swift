@@ -44,9 +44,7 @@ private final class Launcher: NSObject, NSApplicationDelegate {
         let home = files.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
         guard let bundle = try await prepareDesktop(in: home) else { return }
 
-        if let running = workspace.runningApplications.first(where: {
-            $0.bundleURL?.resolvingSymlinksInPath() == bundle.resolvingSymlinksInPath()
-        }) {
+        if let running = DesktopInstallation(bundle: bundle).runningApplication {
             running.activate()
             return
         }
@@ -257,27 +255,36 @@ private final class Launcher: NSObject, NSApplicationDelegate {
         let destination = files.fileExists(atPath: legacyCopy.path) ? legacyCopy : managedCopy
         if destination.path == managedCopy.path { try checkPrivatePaths([managedCopy], in: home) }
         let installation = DesktopInstallation(bundle: destination)
-        if let installed = try await Task.detached(priority: .userInitiated, operation: {
+        let installed = try await Task.detached(priority: .userInitiated) {
             try installation.installedApplication()
-        }).value {
-            return installed
-        }
+        }.value
+        if let installed, installation.runningApplication != nil { return installed }
 
         let candidates = [URL(fileURLWithPath: "/Applications/ChatGPT.app"), userApplications.appendingPathComponent("ChatGPT.app")] +
             workspace.urlsForApplications(withBundleIdentifier: DesktopInstallation.officialBundleID)
         let automaticSource = await Task.detached(priority: .userInitiated) {
             candidates.map { $0.resolvingSymlinksInPath() }.first {
-                $0.deletingLastPathComponent().lastPathComponent != ".codex-thirdparty" &&
+                $0.path != destination.resolvingSymlinksInPath().path &&
+                    $0.deletingLastPathComponent().lastPathComponent != ".codex-thirdparty" &&
                     DesktopInstallation.isOfficialApplication($0)
             }
         }.value
-        guard let source = automaticSource ?? chooseDesktop() else { return nil }
+        guard let source = automaticSource ?? (installed == nil ? chooseDesktop() : nil) else { return installed }
+        if let installed, !installation.hasNewerBuild(at: source) { return installed }
 
         let progress = installationProgress()
         defer { progress.orderOut(nil) }
-        return try await Task.detached(priority: .userInitiated) {
-            try installation.install(from: source)
-        }.value
+        do {
+            return try await Task.detached(priority: .userInitiated) {
+                try installation.install(from: source)
+            }.value
+        } catch {
+            guard installed != nil, let fallback = try await Task.detached(operation: {
+                try installation.installedApplication()
+            }).value else { throw error }
+            NSLog("Could not update the isolated Codex app: %@", error.localizedDescription)
+            return fallback
+        }
     }
 
     private func checkPrivatePaths(_ paths: [URL], in home: URL) throws {
